@@ -4287,6 +4287,27 @@ impl<'a> Lower<'a> {
         // primitives n, n + lanes, ... The host draws all it was promised,
         // and one never written has whatever indices its memory held: long
         // triangles over the whole target, each pixel of them shaded.
+        // The mesh-as-compute vertex buffer is a persistent scratch allocation.
+        // Clear every declared vertex slot before running the translated shader:
+        // a mesh shader that leaves an output lane/attribute unwritten must not
+        // expose vertex data left by an earlier mesh dispatch.
+        let vertex_dwords = mesh_vertex_dwords(&self.s.outputs);
+        let vertex_passes = mesh.max_vertices.div_ceil(threads.max(1));
+        for pass in 0..vertex_passes {
+            let index = if pass == 0 {
+                flat
+            } else {
+                let past = self.s.m.i32(pass * threads);
+                self.s.m.bin(self.cur, Bin::Add, flat, past)
+            };
+            let guard = ((pass + 1) * threads > mesh.max_vertices)
+                .then(|| self.s.m.cmp(self.cur, pred::IULT, index, v));
+            let at = self.begin_guarded(guard);
+            for dword in 0..vertex_dwords {
+                self.mesh_vertex_store(index, dword, z);
+            }
+            self.end_guarded(at, &[]);
+        }
         let passes = mesh.max_primitives.div_ceil(threads.max(1));
         for pass in 0..passes {
             let index = if pass == 0 {
